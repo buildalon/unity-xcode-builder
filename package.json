@@ -18,23 +18,24 @@
     "@actions/core": "^3.0.1",
     "@actions/exec": "^3.0.0",
     "@actions/github": "^9.1.1",
-    "@rage-against-the-pixel/app-store-connect-api": "^4.6.0",
-    "glob": "^14.0.4",
-    "plist": "^5.1.0",
+    "@rage-against-the-pixel/app-store-connect-api": "^4.6.1",
+    "glob": "^15.0.0",
+    "plist": "^5.1.2",
     "semver": "^7.8.6",
     "uuid": "^14.0.3"
   },
   "devDependencies": {
     "@types/node": "^24.19.2",
     "@types/semver": "^7.8.0",
-    "@vercel/ncc": "^0.45.0",
+    "esbuild": "^0.28.2",
     "shx": "^0.4.0",
-    "typescript": "^6.0.3"
+    "typescript": "^7.0.2"
   },
   "scripts": {
     "build": "npm run clean && npm run bundle",
-    "bundle": "ncc build src/index.ts -o dist --source-map --license licenses.txt",
-    "watch": "ncc build src/index.ts -o dist --source-map --license licenses.txt --watch",
-    "clean": "npm install && shx rm -rf dist/ out/ node_modules/ && npm ci"
+    "bundle": "esbuild src/index.ts --bundle --platform=node --target=node24 --format=cjs --outfile=dist/index.js --sourcemap --log-level=warning",
+    "watch": "esbuild src/index.ts --bundle --platform=node --target=node24 --format=cjs --outfile=dist/index.js --sourcemap --log-level=warning --watch",
+    "clean": "npm install && shx rm -rf dist/ out/ node_modules/ && npm ci",
+    "typecheck": "tsc --noEmit"
   }
 }
