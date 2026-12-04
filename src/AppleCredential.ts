@@ -2,9 +2,12 @@ import * as core from '@actions/core';
 import * as exec from '@actions/exec';
 import * as uuid from 'uuid';
 import * as fs from 'fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
 
 const security = '/usr/bin/security';
 const temp = process.env['RUNNER_TEMP'] || '.';
+const keychainTemp = tmpdir();
 const appStoreConnectKeyDir = `${process.env.HOME}/.appstoreconnect/private_keys`;
 // Apple's public "Developer ID Certification Authority" G2 intermediate, valid until 2031-09-17, from
 // https://www.apple.com/certificateauthority/DeveloperIDG2CA.cer
@@ -78,7 +81,7 @@ export async function ImportCredentials(): Promise<AppleCredential> {
         const appStoreConnectKey = Buffer.from(appStoreConnectKeyBase64, 'base64').toString('utf8');
         core.setSecret(appStoreConnectKey);
         await fs.promises.writeFile(appStoreConnectKeyPath, appStoreConnectKey, 'utf8');
-        const keychainPath = `${temp}/${tempCredential}.keychain-db`;
+        const keychainPath = join(keychainTemp, `${tempCredential}.keychain-db`);
         await exec.exec(security, ['create-keychain', '-p', tempCredential, keychainPath]);
         await exec.exec(security, ['set-keychain-settings', '-lut', '21600', keychainPath]);
         await unlockTemporaryKeychain(keychainPath, tempCredential);
@@ -240,7 +243,7 @@ export async function RemoveCredentials(): Promise<void> {
     const tempCredential = core.getState('tempCredential');
     if (tempCredential) {
         core.info('Removing keychain...');
-        const keychainPath = `${temp}/${tempCredential}.keychain-db`;
+        const keychainPath = join(keychainTemp, `${tempCredential}.keychain-db`);
         await exec.exec(security, ['delete-keychain', keychainPath]);
     } else {
         core.error('Missing tempCredential state');

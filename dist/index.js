@@ -152191,8 +152191,11 @@ var v4_default = v4;
 
 // src/AppleCredential.ts
 var fs7 = __toESM(require("fs"));
+var import_node_os = require("node:os");
+var import_node_path2 = require("node:path");
 var security = "/usr/bin/security";
 var temp = process.env["RUNNER_TEMP"] || ".";
+var keychainTemp = (0, import_node_os.tmpdir)();
 var appStoreConnectKeyDir = `${process.env.HOME}/.appstoreconnect/private_keys`;
 var developerIdG2Intermediate = [
   "MIIEPjCCAyagAwIBAgIUf7QAP82XSXrLg02SpIp4c8KEXUMwDQYJKoZIhvcNAQELBQAwYjELMAkGA1UEBhMCVVMxEzARBgNVBAoTCkFwcGxl",
@@ -152250,7 +152253,7 @@ async function ImportCredentials() {
     const appStoreConnectKey = Buffer.from(appStoreConnectKeyBase64, "base64").toString("utf8");
     setSecret(appStoreConnectKey);
     await fs7.promises.writeFile(appStoreConnectKeyPath, appStoreConnectKey, "utf8");
-    const keychainPath = `${temp}/${tempCredential}.keychain-db`;
+    const keychainPath = (0, import_node_path2.join)(keychainTemp, `${tempCredential}.keychain-db`);
     await exec(security, ["create-keychain", "-p", tempCredential, keychainPath]);
     await exec(security, ["set-keychain-settings", "-lut", "21600", keychainPath]);
     await unlockTemporaryKeychain(keychainPath, tempCredential);
@@ -152414,7 +152417,7 @@ ${error2.stack}`);
   const tempCredential = getState("tempCredential");
   if (tempCredential) {
     info("Removing keychain...");
-    const keychainPath = `${temp}/${tempCredential}.keychain-db`;
+    const keychainPath = (0, import_node_path2.join)(keychainTemp, `${tempCredential}.keychain-db`);
     await exec(security, ["delete-keychain", keychainPath]);
   } else {
     error("Missing tempCredential state");
