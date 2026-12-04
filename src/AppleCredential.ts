@@ -2,12 +2,10 @@ import * as core from '@actions/core';
 import * as exec from '@actions/exec';
 import * as uuid from 'uuid';
 import * as fs from 'fs';
-import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 
 const security = '/usr/bin/security';
 const temp = process.env['RUNNER_TEMP'] || '.';
-const keychainTemp = tmpdir();
 const appStoreConnectKeyDir = `${process.env.HOME}/.appstoreconnect/private_keys`;
 // Apple's public "Developer ID Certification Authority" G2 intermediate, valid until 2031-09-17, from
 // https://www.apple.com/certificateauthority/DeveloperIDG2CA.cer
@@ -70,7 +68,6 @@ export async function ImportCredentials(): Promise<AppleCredential> {
         core.startGroup('Importing credentials...');
         const tempCredential = uuid.v4();
         core.setSecret(tempCredential);
-        core.saveState('tempCredential', tempCredential);
         const authenticationKeyID = core.getInput('app-store-connect-key-id', { required: true }).trim();
         core.saveState('authenticationKeyID', authenticationKeyID);
         const authenticationKeyIssuerID = core.getInput('app-store-connect-issuer-id', { required: true }).trim();
@@ -81,7 +78,14 @@ export async function ImportCredentials(): Promise<AppleCredential> {
         const appStoreConnectKey = Buffer.from(appStoreConnectKeyBase64, 'base64').toString('utf8');
         core.setSecret(appStoreConnectKey);
         await fs.promises.writeFile(appStoreConnectKeyPath, appStoreConnectKey, 'utf8');
-        const keychainPath = join(keychainTemp, `${tempCredential}.keychain-db`);
+        // Runner workflows can override TMPDIR and RUNNER_TEMP to use external storage.
+        const { stdout } = await exec.getExecOutput('/usr/bin/getconf', ['DARWIN_USER_TEMP_DIR'], { silent: true });
+        const keychainDirectory = stdout.trim();
+        if (!keychainDirectory.startsWith('/')) {
+            throw new Error('macOS did not return an absolute temporary directory');
+        }
+        const keychainPath = join(keychainDirectory, tempCredential + '.keychain-db');
+        core.saveState('keychainPath', keychainPath);
         await exec.exec(security, ['create-keychain', '-p', tempCredential, keychainPath]);
         await exec.exec(security, ['set-keychain-settings', '-lut', '21600', keychainPath]);
         await unlockTemporaryKeychain(keychainPath, tempCredential);
@@ -240,13 +244,12 @@ export async function RemoveCredentials(): Promise<void> {
             core.error(`Failed to remove provisioning profile!\n${error.stack}`);
         }
     }
-    const tempCredential = core.getState('tempCredential');
-    if (tempCredential) {
+    const keychainPath = core.getState('keychainPath');
+    if (keychainPath) {
         core.info('Removing keychain...');
-        const keychainPath = join(keychainTemp, `${tempCredential}.keychain-db`);
         await exec.exec(security, ['delete-keychain', keychainPath]);
     } else {
-        core.error('Missing tempCredential state');
+        core.debug('No temporary keychain was created');
     }
     const authenticationKeyID = core.getState('authenticationKeyID');
     const appStoreConnectKeyPath = `${appStoreConnectKeyDir}/AuthKey_${authenticationKeyID}.p8`;

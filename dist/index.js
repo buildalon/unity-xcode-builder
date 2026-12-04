@@ -14947,7 +14947,7 @@ var require_util4 = __commonJS({
     var { getEncoding } = require_encoding();
     var { serializeAMimeType, parseMIMEType } = require_data_url();
     var { types } = require("node:util");
-    var { StringDecoder } = require("string_decoder");
+    var { StringDecoder: StringDecoder2 } = require("string_decoder");
     var { btoa: btoa2 } = require("node:buffer");
     var staticPropertyDescriptors = {
       enumerable: true,
@@ -15038,7 +15038,7 @@ var require_util4 = __commonJS({
             dataURL += serializeAMimeType(parsed);
           }
           dataURL += ";base64,";
-          const decoder = new StringDecoder("latin1");
+          const decoder = new StringDecoder2("latin1");
           for (const chunk of bytes) {
             dataURL += btoa2(decoder.write(chunk));
           }
@@ -15067,7 +15067,7 @@ var require_util4 = __commonJS({
         }
         case "BinaryString": {
           let binaryString = "";
-          const decoder = new StringDecoder("latin1");
+          const decoder = new StringDecoder2("latin1");
           for (const chunk of bytes) {
             binaryString += decoder.write(chunk);
           }
@@ -141852,6 +141852,9 @@ var _summary = new Summary();
 // node_modules/@actions/core/lib/platform.js
 var import_os2 = __toESM(require("os"), 1);
 
+// node_modules/@actions/exec/lib/exec.js
+var import_string_decoder = require("string_decoder");
+
 // node_modules/@actions/exec/lib/toolrunner.js
 var os3 = __toESM(require("os"), 1);
 var events = __toESM(require("events"), 1);
@@ -142564,6 +142567,38 @@ function exec(commandLine, args, options) {
     args = commandArgs.slice(1).concat(args || []);
     const runner = new ToolRunner(toolPath, args, options);
     return runner.exec();
+  });
+}
+function getExecOutput(commandLine, args, options) {
+  return __awaiter5(this, void 0, void 0, function* () {
+    var _a, _b;
+    let stdout = "";
+    let stderr = "";
+    const stdoutDecoder = new import_string_decoder.StringDecoder("utf8");
+    const stderrDecoder = new import_string_decoder.StringDecoder("utf8");
+    const originalStdoutListener = (_a = options === null || options === void 0 ? void 0 : options.listeners) === null || _a === void 0 ? void 0 : _a.stdout;
+    const originalStdErrListener = (_b = options === null || options === void 0 ? void 0 : options.listeners) === null || _b === void 0 ? void 0 : _b.stderr;
+    const stdErrListener = (data) => {
+      stderr += stderrDecoder.write(data);
+      if (originalStdErrListener) {
+        originalStdErrListener(data);
+      }
+    };
+    const stdOutListener = (data) => {
+      stdout += stdoutDecoder.write(data);
+      if (originalStdoutListener) {
+        originalStdoutListener(data);
+      }
+    };
+    const listeners = Object.assign(Object.assign({}, options === null || options === void 0 ? void 0 : options.listeners), { stdout: stdOutListener, stderr: stdErrListener });
+    const exitCode = yield exec(commandLine, args, Object.assign(Object.assign({}, options), { listeners }));
+    stdout += stdoutDecoder.end();
+    stderr += stderrDecoder.end();
+    return {
+      exitCode,
+      stdout,
+      stderr
+    };
   });
 }
 
@@ -152191,11 +152226,9 @@ var v4_default = v4;
 
 // src/AppleCredential.ts
 var fs7 = __toESM(require("fs"));
-var import_node_os = require("node:os");
 var import_node_path2 = require("node:path");
 var security = "/usr/bin/security";
 var temp = process.env["RUNNER_TEMP"] || ".";
-var keychainTemp = (0, import_node_os.tmpdir)();
 var appStoreConnectKeyDir = `${process.env.HOME}/.appstoreconnect/private_keys`;
 var developerIdG2Intermediate = [
   "MIIEPjCCAyagAwIBAgIUf7QAP82XSXrLg02SpIp4c8KEXUMwDQYJKoZIhvcNAQELBQAwYjELMAkGA1UEBhMCVVMxEzARBgNVBAoTCkFwcGxl",
@@ -152242,7 +152275,6 @@ async function ImportCredentials() {
     startGroup("Importing credentials...");
     const tempCredential = v4_default();
     setSecret(tempCredential);
-    saveState("tempCredential", tempCredential);
     const authenticationKeyID = getInput("app-store-connect-key-id", { required: true }).trim();
     saveState("authenticationKeyID", authenticationKeyID);
     const authenticationKeyIssuerID = getInput("app-store-connect-issuer-id", { required: true }).trim();
@@ -152253,7 +152285,13 @@ async function ImportCredentials() {
     const appStoreConnectKey = Buffer.from(appStoreConnectKeyBase64, "base64").toString("utf8");
     setSecret(appStoreConnectKey);
     await fs7.promises.writeFile(appStoreConnectKeyPath, appStoreConnectKey, "utf8");
-    const keychainPath = (0, import_node_path2.join)(keychainTemp, `${tempCredential}.keychain-db`);
+    const { stdout } = await getExecOutput("/usr/bin/getconf", ["DARWIN_USER_TEMP_DIR"], { silent: true });
+    const keychainDirectory = stdout.trim();
+    if (!keychainDirectory.startsWith("/")) {
+      throw new Error("macOS did not return an absolute temporary directory");
+    }
+    const keychainPath = (0, import_node_path2.join)(keychainDirectory, tempCredential + ".keychain-db");
+    saveState("keychainPath", keychainPath);
     await exec(security, ["create-keychain", "-p", tempCredential, keychainPath]);
     await exec(security, ["set-keychain-settings", "-lut", "21600", keychainPath]);
     await unlockTemporaryKeychain(keychainPath, tempCredential);
@@ -152414,13 +152452,12 @@ async function RemoveCredentials() {
 ${error2.stack}`);
     }
   }
-  const tempCredential = getState("tempCredential");
-  if (tempCredential) {
+  const keychainPath = getState("keychainPath");
+  if (keychainPath) {
     info("Removing keychain...");
-    const keychainPath = (0, import_node_path2.join)(keychainTemp, `${tempCredential}.keychain-db`);
     await exec(security, ["delete-keychain", keychainPath]);
   } else {
-    error("Missing tempCredential state");
+    debug("No temporary keychain was created");
   }
   const authenticationKeyID = getState("authenticationKeyID");
   const appStoreConnectKeyPath = `${appStoreConnectKeyDir}/AuthKey_${authenticationKeyID}.p8`;
