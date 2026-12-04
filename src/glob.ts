@@ -1,4 +1,5 @@
 import { escape, glob, hasMagic, unescape } from 'glob';
+import { Minimatch } from 'minimatch';
 import * as fs from 'fs';
 import * as os from 'os';
 import * as path from 'path';
@@ -26,26 +27,52 @@ export async function create(patterns: string, options: GlobOptions = {}): Promi
 
 // backslashes are path separators on Windows, as in @actions/glob; elsewhere they escape
 const windows = process.platform === 'win32';
+// @actions/glob matches braces and extglob characters literally, and ignores case only on Windows
+const matchOptions = { dot: true, nobrace: true, noext: true, nocase: windows, windowsPathsNoEscape: windows };
+
+interface ParsedPattern {
+    pattern: string;
+    exclude: boolean;
+}
+
+/** each leading `!` toggles an exclude, as in @actions/glob, so `!!` includes */
+function parse(patterns: string): ParsedPattern[] {
+    const parsed: ParsedPattern[] = [];
+    for (const raw of patterns.split(/\r?\n/)) {
+        let line = raw.trim();
+        if (line.length === 0 || line.startsWith('#')) { continue; }
+        let exclude = false;
+        while (line.startsWith('!')) {
+            exclude = !exclude;
+            line = line.substring(1).trim();
+        }
+        if (line.length === 0) { continue; }
+        parsed.push({ pattern: expandHome(line), exclude });
+    }
+    return parsed;
+}
 
 async function match(patterns: string, options: GlobOptions): Promise<string[]> {
-    const lines = patterns.split(/\r?\n/).map(line => line.trim()).filter(line => line.length > 0 && !line.startsWith('#'));
-    if (!lines.some(line => !line.startsWith('!'))) { return []; }
+    const parsed = parse(patterns);
+    if (!parsed.some(entry => !entry.exclude)) { return []; }
     const matchDirectories = options.matchDirectories ?? true;
     const implicitDescendants = options.implicitDescendants ?? true;
     const follow = options.followSymbolicLinks ?? true;
-    // keyed case-insensitively on Windows, so an exclude removes a match whatever its casing
+    // keyed case-insensitively on Windows; insertion order keeps the order of the patterns, as in @actions/glob
     const found = new Map<string, string>();
     // later patterns win, so an exclude can be undone by a later include
-    for (const line of lines) {
-        const exclude = line.startsWith('!');
-        const pattern = expandHome(exclude ? line.substring(1).trim() : line);
+    for (const { pattern, exclude } of parsed) {
+        if (exclude) {
+            // an exclude only filters what earlier patterns found; it never searches on its own
+            const excluded = excluder(pattern, implicitDescendants);
+            for (const [key, file] of found) {
+                if (excluded(file)) { found.delete(key); }
+            }
+            continue;
+        }
         for (const file of await expand(pattern, implicitDescendants, follow)) {
             const key = windows ? file.toLowerCase() : file;
-            if (exclude) {
-                found.delete(key);
-            } else if (!found.has(key)) {
-                found.set(key, file);
-            }
+            if (!found.has(key)) { found.set(key, file); }
         }
     }
     const results: string[] = [];
@@ -60,7 +87,7 @@ async function match(patterns: string, options: GlobOptions): Promise<string[]> 
         if (!matchDirectories && stats.isDirectory()) { continue; }
         results.push(file);
     }
-    return results.sort();
+    return results;
 }
 
 /** a leading `~` is the home directory, as in @actions/glob */
@@ -69,18 +96,35 @@ function expandHome(pattern: string): string {
     return escape(os.homedir(), { windowsPathsNoEscape: windows }) + pattern.substring(1);
 }
 
+/** a pattern made absolute against the working directory, with forward slashes */
+function absolutePattern(pattern: string): string {
+    const slashed = windows ? pattern.replace(/\\/g, '/') : pattern;
+    if (slashed.startsWith('/') || /^[A-Za-z]:\//.test(slashed)) { return path.posix.normalize(slashed); }
+    const cwd = escape(process.cwd().replace(/\\/g, '/'), { windowsPathsNoEscape: windows });
+    return path.posix.normalize(`${cwd}/${slashed}`);
+}
+
+function excluder(pattern: string, implicitDescendants: boolean): (file: string) => boolean {
+    const absolute = absolutePattern(pattern);
+    const matchers = (implicitDescendants ? [absolute, `${absolute}/**`] : [absolute]).map(p => new Minimatch(p, matchOptions));
+    return file => {
+        const slashed = file.replace(/\\/g, '/');
+        return matchers.some(matcher => matcher.match(slashed));
+    };
+}
+
 async function expand(pattern: string, implicitDescendants: boolean, follow: boolean): Promise<string[]> {
-    // @actions/glob matches braces and extglob characters literally, and ignores case only on Windows
+    const root = literalRoot(pattern);
     const globOptions = {
-        absolute: true, dot: true, follow, nobrace: true, noext: true, nocase: windows, windowsPathsNoEscape: windows,
-        // following links, the search doesn't descend into a link back to one of its own parents, as in @actions/glob
-        ignore: follow ? cycleGuard() : undefined
+        ...matchOptions, absolute: true, follow,
+        // following links, the search doesn't descend into a link back to a directory it came through, as in @actions/glob
+        ignore: follow ? cycleGuard(root) : undefined
     };
     const searchPatterns = implicitDescendants ? [pattern, `${pattern}/**`] : [pattern];
-    const matches = (await glob(searchPatterns, globOptions)).map(file => path.resolve(file));
+    // sorted within a pattern, so the order doesn't depend on the file system
+    const matches = (await glob(searchPatterns, globOptions)).map(file => path.resolve(file)).sort();
     if (follow) { return matches; }
     // without following links, nothing under a symlinked directory matches, though the link itself still can
-    const root = literalRoot(pattern);
     const results: string[] = [];
     for (const file of matches) {
         if (!(await underSymlink(root, file))) { results.push(file); }
@@ -90,10 +134,16 @@ async function expand(pattern: string, implicitDescendants: boolean, follow: boo
 
 interface WalkedPath {
     parent?: WalkedPath;
+    fullpath(): string;
     realpathSync(): { fullpath(): string } | undefined;
 }
 
-function cycleGuard() {
+function isWithin(root: string, file: string): boolean {
+    const relative = path.relative(root, file);
+    return relative === '' || !(relative === '..' || relative.startsWith(`..${path.sep}`) || path.isAbsolute(relative));
+}
+
+function cycleGuard(root: string) {
     const realpaths = new Map<WalkedPath, string | null>();
     const realpath = (walked: WalkedPath) => {
         if (!realpaths.has(walked)) {
@@ -107,7 +157,8 @@ function cycleGuard() {
         childrenIgnored: (walked: WalkedPath) => {
             const own = realpath(walked);
             if (!own) { return false; }
-            for (let parent = walked.parent; parent; parent = parent.parent) {
+            // only directories the search came through count, from its root down
+            for (let parent = walked.parent; parent && isWithin(root, parent.fullpath()); parent = parent.parent) {
                 if (realpath(parent) === own) { return true; }
             }
             return false;
@@ -118,7 +169,7 @@ function cycleGuard() {
 /** the directories from the search root down to the parent of a match, or none when the match is outside the root */
 function parentChain(root: string, file: string): string[] {
     const relative = path.relative(root, file);
-    if (relative === '' || relative.startsWith('..') || path.isAbsolute(relative)) { return []; }
+    if (relative === '' || !isWithin(root, file)) { return []; }
     const chain = [root];
     for (const segment of relative.split(path.sep).slice(0, -1)) {
         chain.push(path.join(chain[chain.length - 1], segment));
