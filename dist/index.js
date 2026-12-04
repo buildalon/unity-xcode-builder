@@ -145627,46 +145627,138 @@ Ue.glob = Ue;
 
 // src/glob.ts
 var fs4 = __toESM(require("fs"));
+var os7 = __toESM(require("os"));
 var path4 = __toESM(require("path"));
 async function create(patterns, options = {}) {
   return { glob: () => match(patterns, options) };
 }
+var windows = process.platform === "win32";
 async function match(patterns, options) {
   const lines = patterns.split(/\r?\n/).map((line) => line.trim()).filter((line) => line.length > 0 && !line.startsWith("#"));
-  const include = lines.filter((line) => !line.startsWith("!"));
-  const ignore = lines.filter((line) => line.startsWith("!")).map((line) => line.substring(1).trim());
-  if (include.length === 0) {
+  if (!lines.some((line) => !line.startsWith("!"))) {
     return [];
   }
   const matchDirectories = options.matchDirectories ?? true;
   const implicitDescendants = options.implicitDescendants ?? true;
-  const globOptions = {
-    absolute: true,
-    dot: true,
-    ignore: ignore.flatMap((pattern) => [pattern, `${pattern}/**`]),
-    // backslashes are path separators on Windows, as in @actions/glob
-    windowsPathsNoEscape: true
-  };
-  const found = new Set(await Ue(include, globOptions));
-  if (implicitDescendants) {
-    for (const descendant of await Ue(include.map((pattern) => `${pattern}/**`), globOptions)) {
-      found.add(descendant);
+  const follow = options.followSymbolicLinks ?? true;
+  const found = /* @__PURE__ */ new Map();
+  for (const line of lines) {
+    const exclude = line.startsWith("!");
+    const pattern = expandHome(exclude ? line.substring(1).trim() : line);
+    for (const file of await expand(pattern, implicitDescendants, follow)) {
+      const key = windows ? file.toLowerCase() : file;
+      if (exclude) {
+        found.delete(key);
+      } else if (!found.has(key)) {
+        found.set(key, file);
+      }
     }
   }
   const results = [];
-  for (const file of found) {
-    if (!matchDirectories) {
-      try {
-        if ((await fs4.promises.stat(file)).isDirectory()) {
-          continue;
-        }
-      } catch {
-        continue;
-      }
+  for (const file of found.values()) {
+    let stats;
+    try {
+      stats = follow ? await fs4.promises.stat(file) : await fs4.promises.lstat(file);
+    } catch {
+      continue;
     }
-    results.push(path4.resolve(file));
+    if (!matchDirectories && stats.isDirectory()) {
+      continue;
+    }
+    results.push(file);
   }
   return results.sort();
+}
+function expandHome(pattern) {
+  if (pattern !== "~" && !pattern.startsWith("~/") && !(windows && pattern.startsWith("~\\"))) {
+    return pattern;
+  }
+  return W(os7.homedir(), { windowsPathsNoEscape: windows }) + pattern.substring(1);
+}
+async function expand(pattern, implicitDescendants, follow) {
+  const globOptions = {
+    absolute: true,
+    dot: true,
+    follow,
+    nobrace: true,
+    noext: true,
+    nocase: windows,
+    windowsPathsNoEscape: windows,
+    // following links, the search doesn't descend into a link back to one of its own parents, as in @actions/glob
+    ignore: follow ? cycleGuard() : void 0
+  };
+  const searchPatterns = implicitDescendants ? [pattern, `${pattern}/**`] : [pattern];
+  const matches = (await Ue(searchPatterns, globOptions)).map((file) => path4.resolve(file));
+  if (follow) {
+    return matches;
+  }
+  const root = literalRoot(pattern);
+  const results = [];
+  for (const file of matches) {
+    if (!await underSymlink(root, file)) {
+      results.push(file);
+    }
+  }
+  return results;
+}
+function cycleGuard() {
+  const realpaths = /* @__PURE__ */ new Map();
+  const realpath = (walked) => {
+    if (!realpaths.has(walked)) {
+      const real = walked.realpathSync()?.fullpath() ?? null;
+      realpaths.set(walked, real && windows ? real.toLowerCase() : real);
+    }
+    return realpaths.get(walked);
+  };
+  return {
+    ignored: () => false,
+    childrenIgnored: (walked) => {
+      const own = realpath(walked);
+      if (!own) {
+        return false;
+      }
+      for (let parent = walked.parent; parent; parent = parent.parent) {
+        if (realpath(parent) === own) {
+          return true;
+        }
+      }
+      return false;
+    }
+  };
+}
+function parentChain(root, file) {
+  const relative3 = path4.relative(root, file);
+  if (relative3 === "" || relative3.startsWith("..") || path4.isAbsolute(relative3)) {
+    return [];
+  }
+  const chain = [root];
+  for (const segment of relative3.split(path4.sep).slice(0, -1)) {
+    chain.push(path4.join(chain[chain.length - 1], segment));
+  }
+  return chain;
+}
+function literalRoot(pattern) {
+  const segments = pattern.split(windows ? /[\\/]/ : /\//);
+  const literal = [];
+  for (const segment of segments) {
+    if (ee(segment, { nobrace: true, noext: true, windowsPathsNoEscape: windows })) {
+      break;
+    }
+    literal.push(segment);
+  }
+  return path4.resolve(G(literal.join("/") || ".", { windowsPathsNoEscape: windows }));
+}
+async function underSymlink(root, file) {
+  for (const directory of parentChain(root, file)) {
+    try {
+      if ((await fs4.promises.lstat(directory)).isSymbolicLink()) {
+        return true;
+      }
+    } catch {
+      return true;
+    }
+  }
+  return false;
 }
 
 // node_modules/@actions/github/lib/context.js
@@ -146080,10 +146172,10 @@ function getValues(context3, operator, key, modifier) {
 }
 function parseUrl(template) {
   return {
-    expand: expand.bind(null, template)
+    expand: expand2.bind(null, template)
   };
 }
-function expand(template, context3) {
+function expand2(template, context3) {
   var operators = ["+", "#", ".", "/", ";", "?", "&"];
   template = template.replace(
     /\{([^\{\}]+)\}|([^\{\}]+)/g,
@@ -147051,8 +147143,8 @@ function withCustomRequest(customRequest) {
 
 // node_modules/@octokit/auth-token/dist-bundle/index.js
 var b64url = "(?:[a-zA-Z0-9_-]+)";
-var sep2 = "\\.";
-var jwtRE = new RegExp(`^${b64url}${sep2}${b64url}${sep2}${b64url}$`);
+var sep3 = "\\.";
+var jwtRE = new RegExp(`^${b64url}${sep3}${b64url}${sep3}${b64url}$`);
 var isJWT = jwtRE.test.bind(jwtRE);
 async function auth(token) {
   const isApp = isJWT(token);
