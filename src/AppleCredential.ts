@@ -247,7 +247,12 @@ export async function RemoveCredentials(): Promise<void> {
     const keychainPath = core.getState('keychainPath');
     if (keychainPath) {
         core.info('Removing keychain...');
-        await exec.exec(security, ['delete-keychain', keychainPath]);
+        // a failed delete must not skip removing the key and certificates below
+        try {
+            await exec.exec(security, ['delete-keychain', keychainPath]);
+        } catch (error) {
+            core.error(`Failed to remove keychain!\n${error.stack}`);
+        }
     } else {
         core.debug('No temporary keychain was created');
     }

@@ -1,6 +1,6 @@
 import { XcodeProject } from './XcodeProject';
 import { spawn } from 'child_process';
-import { exec } from '@actions/exec';
+import { exec, getExecOutput } from '@actions/exec';
 import * as glob from './glob';
 import * as github from '@actions/github';
 import * as plist from 'plist';
@@ -591,7 +591,9 @@ async function getExportOptions(projectRef: XcodeProject): Promise<void> {
         let exportOptions: Record<string, unknown>;
 
         try {
-            exportOptions = plist.parse(await fs.promises.readFile(exportOptionsPath, 'utf8')) as Record<string, unknown>;
+            // plutil reads binary and XML plists alike; the plist package only parses XML
+            const { stdout } = await getExecOutput('/usr/bin/plutil', ['-convert', 'xml1', '-o', '-', exportOptionsPath], { silent: true });
+            exportOptions = plist.parse(stdout) as Record<string, unknown>;
         } catch (error) {
             throw new Error(`Failed to read export-option-plist at ${exportOptionsPath}!\n${error}`);
         }
@@ -816,7 +818,8 @@ export async function ExportXcodeArchive(projectRef: XcodeProject): Promise<Xcod
                     const isNotarized = await isAppBundleNotarized(projectRef.executablePath);
 
                     if (!isNotarized) {
-                        const zipPath = path.join(exportPath, `${path.basename(projectRef.executablePath, '.app')}.zip`);
+                        // outside the export directory, so the upload zip doesn't ship with the build
+                        const zipPath = path.join(process.env.RUNNER_TEMP || path.dirname(exportPath), `${path.basename(projectRef.executablePath, '.app')}.zip`);
                         await exec('ditto', ['-c', '-k', '--sequesterRsrc', '--keepParent', projectRef.executablePath, zipPath]);
                         await notarizeArchive(projectRef, zipPath, projectRef.executablePath);
                     }

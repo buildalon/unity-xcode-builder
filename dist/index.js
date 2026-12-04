@@ -151471,7 +151471,8 @@ async function getExportOptions(projectRef) {
     exportOptionsPath = exportOptionPlistInput;
     let exportOptions;
     try {
-      exportOptions = parse3(await fs6.promises.readFile(exportOptionsPath, "utf8"));
+      const { stdout } = await getExecOutput("/usr/bin/plutil", ["-convert", "xml1", "-o", "-", exportOptionsPath], { silent: true });
+      exportOptions = parse3(stdout);
     } catch (error2) {
       throw new Error(`Failed to read export-option-plist at ${exportOptionsPath}!
 ${error2}`);
@@ -151669,7 +151670,7 @@ async function ExportXcodeArchive(projectRef) {
         } else if (archiveType === "app") {
           const isNotarized = await isAppBundleNotarized(projectRef.executablePath);
           if (!isNotarized) {
-            const zipPath = path5.join(exportPath, `${path5.basename(projectRef.executablePath, ".app")}.zip`);
+            const zipPath = path5.join(process.env.RUNNER_TEMP || path5.dirname(exportPath), `${path5.basename(projectRef.executablePath, ".app")}.zip`);
             await exec("ditto", ["-c", "-k", "--sequesterRsrc", "--keepParent", projectRef.executablePath, zipPath]);
             await notarizeArchive(projectRef, zipPath, projectRef.executablePath);
           }
@@ -152547,7 +152548,12 @@ ${error2.stack}`);
   const keychainPath = getState("keychainPath");
   if (keychainPath) {
     info("Removing keychain...");
-    await exec(security, ["delete-keychain", keychainPath]);
+    try {
+      await exec(security, ["delete-keychain", keychainPath]);
+    } catch (error2) {
+      error(`Failed to remove keychain!
+${error2.stack}`);
+    }
   } else {
     debug("No temporary keychain was created");
   }
