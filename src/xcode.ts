@@ -217,6 +217,15 @@ export async function GetProjectDetails(credential: AppleCredential, xcodeVersio
         infoPlistPath = `${projectDirectory}/Info.plist`;
     }
 
+    // Unity 7000 puts it elsewhere (MainApp/Info.plist), which only the build settings name
+    if (!fs.existsSync(infoPlistPath)) {
+        const infoPlistFile = buildSettings.match(/^\s+INFOPLIST_FILE = (.+?)\s*$/m)?.[1];
+
+        if (infoPlistFile) {
+            infoPlistPath = path.resolve(projectDirectory, infoPlistFile);
+        }
+    }
+
     core.debug(`Info.plist path: ${infoPlistPath}`);
     let infoPlistContent: string = await getFileContents(infoPlistPath, false);
     const infoPlist = plist.parse(infoPlistContent) as any;
@@ -508,6 +517,9 @@ async function getProjectScheme(projectPath: string): Promise<string> {
             scheme = 'Unity-iPhone';
         } else if (schemes.includes('Unity-VisionOS')) {
             scheme = 'Unity-VisionOS';
+        } else if (schemes.includes(path.basename(projectPath, '.xcodeproj'))) {
+            // Unity 7000 names the app scheme after the project and lists library schemes before it
+            scheme = path.basename(projectPath, '.xcodeproj');
         } else {
             const excludedSchemes = ['GameAssembly', 'UnityFramework', 'Pods'];
             scheme = schemes.find(s => !excludedSchemes.includes(s) && !s.includes('Test'));
