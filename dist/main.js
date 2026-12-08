@@ -154970,6 +154970,7 @@ async function ImportCredentials() {
     }
     const keychainPath = (0, import_node_path2.join)(keychainDirectory, tempCredential + ".keychain-db");
     saveState("keychainPath", keychainPath);
+    saveState("keychainSearchList", JSON.stringify(await getKeychainSearchList()));
     await exec(security, ["create-keychain", "-p", tempCredential, keychainPath]);
     await exec(security, ["set-keychain-settings", "-lut", "21600", keychainPath]);
     await unlockTemporaryKeychain(keychainPath, tempCredential);
@@ -155142,6 +155143,16 @@ ${error2.stack}`);
   } else {
     debug("No temporary keychain was created");
   }
+  const keychainSearchList = getState("keychainSearchList");
+  if (keychainPath && keychainSearchList) {
+    info("Restoring keychain search list...");
+    try {
+      await restoreKeychainSearchList(keychainPath, JSON.parse(keychainSearchList));
+    } catch (error2) {
+      error(`Failed to restore the keychain search list!
+${error2.stack}`);
+    }
+  }
   const authenticationKeyID = getState("authenticationKeyID");
   const appStoreConnectKeyPath = `${appStoreConnectKeyDir}/AuthKey_${authenticationKeyID}.p8`;
   const certificateDirectory = await getCertificateDirectory();
@@ -155201,7 +155212,29 @@ async function importCertificate(keychainPath, tempCredential, certificateBase64
   ], {
     silent: !isDebug()
   });
-  await exec(security, ["list-keychains", "-d", "user", "-s", keychainPath, "login.keychain-db"]);
+  await addToKeychainSearchList(keychainPath);
+}
+async function getKeychainSearchList() {
+  const { stdout } = await getExecOutput(security, ["list-keychains", "-d", "user"], { silent: true });
+  return Array.from(stdout.matchAll(/^\s*"(.+)"\s*$/gm), (match3) => match3[1]);
+}
+async function setKeychainSearchList(keychains) {
+  await exec(security, ["list-keychains", "-d", "user", "-s", ...keychains]);
+}
+async function addToKeychainSearchList(keychainPath) {
+  const others = (await getKeychainSearchList()).filter((entry) => (0, import_node_path2.basename)(entry) !== (0, import_node_path2.basename)(keychainPath));
+  if (!others.some((entry) => (0, import_node_path2.basename)(entry) === "login.keychain-db")) {
+    others.push("login.keychain-db");
+  }
+  await setKeychainSearchList([keychainPath, ...others]);
+}
+async function restoreKeychainSearchList(keychainPath, original) {
+  const originalNames = new Set(original.map((entry) => (0, import_node_path2.basename)(entry)));
+  const added = (await getKeychainSearchList()).filter((entry) => !originalNames.has((0, import_node_path2.basename)(entry)) && (0, import_node_path2.basename)(entry) !== (0, import_node_path2.basename)(keychainPath) && // login.keychain-db is the only entry this action adds besides its own keychain
+  (0, import_node_path2.basename)(entry) !== "login.keychain-db");
+  const temporaryDirectory = (0, import_node_path2.basename)((0, import_node_path2.dirname)(keychainPath));
+  const restored = [...original, ...added].filter((entry) => (0, import_node_path2.basename)((0, import_node_path2.dirname)(entry)) !== temporaryDirectory || fs7.existsSync(entry));
+  await setKeychainSearchList(restored);
 }
 async function importDeveloperIdG2Intermediate(keychainPath) {
   const certificateDirectory = await getCertificateDirectory();

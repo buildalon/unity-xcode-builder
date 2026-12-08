@@ -2,7 +2,7 @@ import * as core from '@actions/core';
 import * as exec from '@actions/exec';
 import * as uuid from 'uuid';
 import * as fs from 'fs';
-import { join } from 'node:path';
+import { basename, dirname, join } from 'node:path';
 
 const security = '/usr/bin/security';
 const temp = process.env['RUNNER_TEMP'] || '.';
@@ -86,6 +86,8 @@ export async function ImportCredentials(): Promise<AppleCredential> {
         }
         const keychainPath = join(keychainDirectory, tempCredential + '.keychain-db');
         core.saveState('keychainPath', keychainPath);
+        // saved before the temporary keychain exists, so the post step can put the search list back
+        core.saveState('keychainSearchList', JSON.stringify(await getKeychainSearchList()));
         await exec.exec(security, ['create-keychain', '-p', tempCredential, keychainPath]);
         await exec.exec(security, ['set-keychain-settings', '-lut', '21600', keychainPath]);
         await unlockTemporaryKeychain(keychainPath, tempCredential);
@@ -256,6 +258,15 @@ export async function RemoveCredentials(): Promise<void> {
     } else {
         core.debug('No temporary keychain was created');
     }
+    const keychainSearchList = core.getState('keychainSearchList');
+    if (keychainPath && keychainSearchList) {
+        core.info('Restoring keychain search list...');
+        try {
+            await restoreKeychainSearchList(keychainPath, JSON.parse(keychainSearchList));
+        } catch (error) {
+            core.error(`Failed to restore the keychain search list!\n${error.stack}`);
+        }
+    }
     const authenticationKeyID = core.getState('authenticationKeyID');
     const appStoreConnectKeyPath = `${appStoreConnectKeyDir}/AuthKey_${authenticationKeyID}.p8`;
     const certificateDirectory = await getCertificateDirectory();
@@ -307,7 +318,41 @@ async function importCertificate(keychainPath: string, tempCredential: string, c
     ], {
         silent: !core.isDebug()
     });
-    await exec.exec(security, ['list-keychains', '-d', 'user', '-s', keychainPath, 'login.keychain-db']);
+    await addToKeychainSearchList(keychainPath);
+}
+
+async function getKeychainSearchList(): Promise<string[]> {
+    const { stdout } = await exec.getExecOutput(security, ['list-keychains', '-d', 'user'], { silent: true });
+    // one quoted path per line
+    return Array.from(stdout.matchAll(/^\s*"(.+)"\s*$/gm), match => match[1]);
+}
+
+async function setKeychainSearchList(keychains: string[]): Promise<void> {
+    await exec.exec(security, ['list-keychains', '-d', 'user', '-s', ...keychains]);
+}
+
+// macOS can report /var paths as /private/var, so keychains are matched by their unique file name
+async function addToKeychainSearchList(keychainPath: string): Promise<void> {
+    const others = (await getKeychainSearchList()).filter(entry => basename(entry) !== basename(keychainPath));
+    if (!others.some(entry => basename(entry) === 'login.keychain-db')) {
+        others.push('login.keychain-db');
+    }
+    await setKeychainSearchList([keychainPath, ...others]);
+}
+
+// puts the original list back, keeping any keychain that another job on this machine added since
+async function restoreKeychainSearchList(keychainPath: string, original: string[]): Promise<void> {
+    const originalNames = new Set(original.map(entry => basename(entry)));
+    const added = (await getKeychainSearchList()).filter(entry =>
+        !originalNames.has(basename(entry)) &&
+        basename(entry) !== basename(keychainPath) &&
+        // login.keychain-db is the only entry this action adds besides its own keychain
+        basename(entry) !== 'login.keychain-db');
+    // drop temporary keychains of other runs that were deleted in the meantime
+    const temporaryDirectory = basename(dirname(keychainPath));
+    const restored = [...original, ...added].filter(entry =>
+        basename(dirname(entry)) !== temporaryDirectory || fs.existsSync(entry));
+    await setKeychainSearchList(restored);
 }
 
 // newer Developer ID certificates chain through the G2 intermediate, which some runner images lack,
