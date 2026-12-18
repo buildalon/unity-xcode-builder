@@ -1,11 +1,31 @@
-import core = require('@actions/core');
-import exec = require('@actions/exec');
-import uuid = require('uuid');
-import fs = require('fs');
+import * as core from '@actions/core';
+import * as exec from '@actions/exec';
+import * as uuid from 'uuid';
+import * as fs from 'fs';
+import { basename, dirname, join } from 'node:path';
 
 const security = '/usr/bin/security';
 const temp = process.env['RUNNER_TEMP'] || '.';
 const appStoreConnectKeyDir = `${process.env.HOME}/.appstoreconnect/private_keys`;
+// Apple's public "Developer ID Certification Authority" G2 intermediate, valid until 2031-09-17, from
+// https://www.apple.com/certificateauthority/DeveloperIDG2CA.cer
+// SHA-256 F1:6C:D3:C5:4C:7F:83:CE:A4:BF:1A:3E:6A:08:19:C8:AA:A8:E4:A1:52:8F:D1:44:71:5F:35:06:43:D2:DF:3A
+const developerIdG2Intermediate = [
+    'MIIEPjCCAyagAwIBAgIUf7QAP82XSXrLg02SpIp4c8KEXUMwDQYJKoZIhvcNAQELBQAwYjELMAkGA1UEBhMCVVMxEzARBgNVBAoTCkFwcGxl',
+    'IEluYy4xJjAkBgNVBAsTHUFwcGxlIENlcnRpZmljYXRpb24gQXV0aG9yaXR5MRYwFAYDVQQDEw1BcHBsZSBSb290IENBMB4XDTIxMDkyMjE4',
+    'NTUxMFoXDTMxMDkxNzAwMDAwMFowXjEtMCsGA1UEAwwkRGV2ZWxvcGVyIElEIENlcnRpZmljYXRpb24gQXV0aG9yaXR5MQswCQYDVQQLDAJH',
+    'MjETMBEGA1UECgwKQXBwbGUgSW5jLjELMAkGA1UEBhMCVVMwggEiMA0GCSqGSIb3DQEBAQUAA4IBDwAwggEKAoIBAQDTLJVoIVSRir9lccIY',
+    'TvbNDeGRKHXXA7qVH9MSmVJE3oBGZ/wpiwCFiIowh01Mbkq0x+UC49djTKrM6uzbQi+RfSXpX6RLKlRvF6wwnykoNKR/j+V4410jKiFG0InD',
+    'X/hql51xGxiosgzJAwo1sgKnLfWz3BuDxSchQHKm5zd2Mee7Br90svZwrEysLc3JXkWLz/sI5mLVQJW1N1zMGw7h79yl5Y3JULdAnwojJUVA',
+    'j5Rne+CU6jnTeKU00cLL4DN/LrYsw+Um1SXOqo0qd/yeFJaX4PVfLvLop3GnO6OZTHoio03vcBHV1oaBgvFnM5MzWkCxksSqc5YdxFz/4es3',
+    'AgMBAAGjge8wgewwEgYDVR0TAQH/BAgwBgEB/wIBADAfBgNVHSMEGDAWgBQr0GlHlHYJ/vRrjS5ApvdHTX8IXjBEBggrBgEFBQcBAQQ4MDYw',
+    'NAYIKwYBBQUHMAGGKGh0dHA6Ly9vY3NwLmFwcGxlLmNvbS9vY3NwMDMtYXBwbGVyb290Y2EwLgYDVR0fBCcwJTAjoCGgH4YdaHR0cDovL2Ny',
+    'bC5hcHBsZS5jb20vcm9vdC5jcmwwHQYDVR0OBBYEFPg6DGkRduDtrNHrpln6N9XEVbAeMA4GA1UdDwEB/wQEAwIBBjAQBgoqhkiG92NkBgIG',
+    'BAIFADANBgkqhkiG9w0BAQsFAAOCAQEAwf1DClm/8bG3QxBa1hgyMBRWJuERSGMraXKXSB+OW8peJhX7dCOAM1QzGaEihlrYuEtpqqfOlpbC',
+    'Csc1atBvzoppg2JtSjn1/oNN16LUiB/tiMAP+PkzHrQQt8JcETdENwSwpESdjGgNe30dfsy1k/DWbz0VeoCldNPhj33SiOgxp5jFH9/iglmu',
+    'gIFgRhbsnrmKQKobKuFhhgqMcA/ZSizsTKIFEdZ5jKVjJSEjAm+TW1pXoddFbd/M93+fX9vH7WSnb0Qvb009eHgKVrQ71zrIK2Wik+rbWOqO',
+    '1LnEwDD8MhpNupIMJDmYgjqgmd7n5OS8DryFr1qrXND828wQww=='
+].join('');
 
 export class AppleCredential {
     constructor(
@@ -48,7 +68,6 @@ export async function ImportCredentials(): Promise<AppleCredential> {
         core.startGroup('Importing credentials...');
         const tempCredential = uuid.v4();
         core.setSecret(tempCredential);
-        core.saveState('tempCredential', tempCredential);
         const authenticationKeyID = core.getInput('app-store-connect-key-id', { required: true }).trim();
         core.saveState('authenticationKeyID', authenticationKeyID);
         const authenticationKeyIssuerID = core.getInput('app-store-connect-issuer-id', { required: true }).trim();
@@ -59,7 +78,16 @@ export async function ImportCredentials(): Promise<AppleCredential> {
         const appStoreConnectKey = Buffer.from(appStoreConnectKeyBase64, 'base64').toString('utf8');
         core.setSecret(appStoreConnectKey);
         await fs.promises.writeFile(appStoreConnectKeyPath, appStoreConnectKey, 'utf8');
-        const keychainPath = `${temp}/${tempCredential}.keychain-db`;
+        // Runner workflows can override TMPDIR and RUNNER_TEMP to use external storage.
+        const { stdout } = await exec.getExecOutput('/usr/bin/getconf', ['DARWIN_USER_TEMP_DIR'], { silent: true });
+        const keychainDirectory = stdout.trim();
+        if (!keychainDirectory.startsWith('/')) {
+            throw new Error('macOS did not return an absolute temporary directory');
+        }
+        const keychainPath = join(keychainDirectory, tempCredential + '.keychain-db');
+        core.saveState('keychainPath', keychainPath);
+        // saved before the temporary keychain exists, so the post step can put the search list back
+        core.saveState('keychainSearchList', JSON.stringify(await getKeychainSearchList()));
         await exec.exec(security, ['create-keychain', '-p', tempCredential, keychainPath]);
         await exec.exec(security, ['set-keychain-settings', '-lut', '21600', keychainPath]);
         await unlockTemporaryKeychain(keychainPath, tempCredential);
@@ -165,6 +193,9 @@ export async function ImportCredentials(): Promise<AppleCredential> {
                 developerIdInstallerCertificatePassword.trim());
             installedCertificates = true;
         }
+        if (developerIdApplicationCertificateBase64 || developerIdInstallerCertificateBase64) {
+            await importDeveloperIdG2Intermediate(keychainPath);
+        }
         if (installedCertificates) {
             let output = '';
             core.info(`[command]${security} find-identity -v ${keychainPath}`);
@@ -215,13 +246,26 @@ export async function RemoveCredentials(): Promise<void> {
             core.error(`Failed to remove provisioning profile!\n${error.stack}`);
         }
     }
-    const tempCredential = core.getState('tempCredential');
-    if (tempCredential) {
+    const keychainPath = core.getState('keychainPath');
+    if (keychainPath) {
         core.info('Removing keychain...');
-        const keychainPath = `${temp}/${tempCredential}.keychain-db`;
-        await exec.exec(security, ['delete-keychain', keychainPath]);
+        // a failed delete must not skip removing the key and certificates below
+        try {
+            await exec.exec(security, ['delete-keychain', keychainPath]);
+        } catch (error) {
+            core.error(`Failed to remove keychain!\n${error.stack}`);
+        }
     } else {
-        core.error('Missing tempCredential state');
+        core.debug('No temporary keychain was created');
+    }
+    const keychainSearchList = core.getState('keychainSearchList');
+    if (keychainPath && keychainSearchList) {
+        core.info('Restoring keychain search list...');
+        try {
+            await restoreKeychainSearchList(keychainPath, JSON.parse(keychainSearchList));
+        } catch (error) {
+            core.error(`Failed to restore the keychain search list!\n${error.stack}`);
+        }
     }
     const authenticationKeyID = core.getState('authenticationKeyID');
     const appStoreConnectKeyPath = `${appStoreConnectKeyDir}/AuthKey_${authenticationKeyID}.p8`;
@@ -260,7 +304,7 @@ async function importCertificate(keychainPath: string, tempCredential: string, c
         'import', certificatePath,
         '-k', keychainPath,
         '-P', certificatePassword,
-        '-A', '-t', 'cert', '-f', 'pkcs12'
+        '-A', '-f', 'pkcs12'
     ]);
     const partitionList = 'apple-tool:,apple:,codesign:';
     if (core.isDebug()) {
@@ -274,7 +318,67 @@ async function importCertificate(keychainPath: string, tempCredential: string, c
     ], {
         silent: !core.isDebug()
     });
-    await exec.exec(security, ['list-keychains', '-d', 'user', '-s', keychainPath, 'login.keychain-db']);
+    await addToKeychainSearchList(keychainPath);
+}
+
+async function getKeychainSearchList(): Promise<string[]> {
+    const { stdout } = await exec.getExecOutput(security, ['list-keychains', '-d', 'user'], { silent: true });
+    // one quoted path per line
+    return Array.from(stdout.matchAll(/^\s*"(.+)"\s*$/gm), match => match[1]);
+}
+
+async function setKeychainSearchList(keychains: string[]): Promise<void> {
+    await exec.exec(security, ['list-keychains', '-d', 'user', '-s', ...keychains]);
+}
+
+// macOS can report /var paths as /private/var, so keychains are matched by their unique file name
+async function addToKeychainSearchList(keychainPath: string): Promise<void> {
+    const others = (await getKeychainSearchList()).filter(entry => basename(entry) !== basename(keychainPath));
+    if (!others.some(entry => basename(entry) === 'login.keychain-db')) {
+        others.push('login.keychain-db');
+    }
+    await setKeychainSearchList([keychainPath, ...others]);
+}
+
+// puts the original list back, keeping any keychain that another job on this machine added since
+async function restoreKeychainSearchList(keychainPath: string, original: string[]): Promise<void> {
+    const originalNames = new Set(original.map(entry => basename(entry)));
+    const added = (await getKeychainSearchList()).filter(entry =>
+        !originalNames.has(basename(entry)) &&
+        basename(entry) !== basename(keychainPath) &&
+        // login.keychain-db is the only entry this action adds besides its own keychain
+        basename(entry) !== 'login.keychain-db');
+    // drop temporary keychains of other runs that were deleted in the meantime
+    const temporaryDirectory = basename(dirname(keychainPath));
+    const restored = [...original, ...added].filter(entry =>
+        basename(dirname(entry)) !== temporaryDirectory || fs.existsSync(entry));
+    await setKeychainSearchList(restored);
+}
+
+// newer Developer ID certificates chain through the G2 intermediate, which some runner images lack,
+// so codesign fails with "unable to build chain". Best effort: images that already have it keep working.
+async function importDeveloperIdG2Intermediate(keychainPath: string): Promise<void> {
+    const certificateDirectory = await getCertificateDirectory();
+    const intermediatePath = `${certificateDirectory}/${uuid.v4()}-developer-id-g2.cer`;
+    try {
+        await fs.promises.writeFile(intermediatePath, Buffer.from(developerIdG2Intermediate, 'base64'));
+        let output = '';
+        const exitCode = await exec.exec(security, ['add-certificates', '-k', keychainPath, intermediatePath], {
+            listeners: {
+                stdout: (data: Buffer) => { output += data.toString(); },
+                stderr: (data: Buffer) => { output += data.toString(); }
+            },
+            ignoreReturnCode: true
+        });
+        if (exitCode !== 0 && !output.includes('already exists')) {
+            throw new Error(`security add-certificates exited with code ${exitCode}\n${output}`);
+        }
+        core.info('Imported the Developer ID Certification Authority G2 intermediate.');
+    } catch (error) {
+        core.warning(`Failed to import the Developer ID G2 intermediate; signing may fail with "unable to build chain".\n${error}`);
+    } finally {
+        await fs.promises.rm(intermediatePath, { force: true });
+    }
 }
 
 async function unlockTemporaryKeychain(keychainPath: string, tempCredential: string): Promise<void> {

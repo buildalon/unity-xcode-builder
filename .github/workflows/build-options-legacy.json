@@ -1,0 +1,36 @@
+{
+  "os": [
+    "macos-15",
+    "macos-latest"
+  ],
+  "unity-version": [
+    "2021",
+    "2022",
+    "6000.0",
+    "6000.1",
+    "6000.2"
+  ],
+  "build-target": [
+    "StandaloneOSX",
+    "iOS",
+    "VisionOS"
+  ],
+  "xcode-version": [
+    "16.4",
+    "latest"
+  ],
+  "exclude": [
+    {
+      "os": "macos-15",
+      "xcode-version": "latest"
+    },
+    {
+      "os": "macos-latest",
+      "xcode-version": "16.4"
+    },
+    {
+      "unity-version": "2021",
+      "build-target": "VisionOS"
+    }
+  ]
+}
