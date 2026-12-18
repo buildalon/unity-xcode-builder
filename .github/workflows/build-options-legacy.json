@@ -4,11 +4,11 @@
     "macos-latest"
   ],
   "unity-version": [
-    "2021.x",
-    "2022.x",
-    "6000.0.x",
-    "6000.1.x",
-    "6000.2.x"
+    "2021",
+    "2022",
+    "6000.0",
+    "6000.1",
+    "6000.2"
   ],
   "build-target": [
     "StandaloneOSX",
@@ -29,11 +29,11 @@
       "xcode-version": "16.4"
     },
     {
-      "unity-version": "2021.x",
+      "unity-version": "2021",
       "build-target": "VisionOS"
     },
     {
-      "unity-version": "2022.x",
+      "unity-version": "2022",
       "build-target": "VisionOS"
     }
   ]

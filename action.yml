@@ -120,6 +120,6 @@ outputs:
   output-directory:
     description: The path to the export output directory.
 runs:
-  using: 'node24'
-  main: 'dist/index.js'
-  post: 'dist/index.js'
+  using: node24
+  main: dist/index.js
+  post: dist/index.js

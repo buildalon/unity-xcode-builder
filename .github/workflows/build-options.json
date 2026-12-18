@@ -4,11 +4,11 @@
     "macos-latest"
   ],
   "unity-version": [
-    "2021.x",
-    "2022.x",
-    "6000.0.x",
-    "6000.1.x",
-    "6000.2.x"
+    "6000.0",
+    "6000.3",
+    "6000.6",
+    "6000.7",
+    "7000.0"
   ],
   "build-target": [
     "StandaloneOSX",
@@ -27,22 +27,6 @@
     {
       "os": "macos-latest",
       "xcode-version": "16.4"
-    },
-    {
-      "unity-version": "2021.x",
-      "build-target": "VisionOS"
-    },
-    {
-      "unity-version": "2022.x",
-      "build-target": "VisionOS"
-    },
-    {
-      "unity-version": "2021.3",
-      "build-target": "VisionOS"
-    },
-    {
-      "unity-version": "2022.3",
-      "build-target": "VisionOS"
     }
   ]
 }

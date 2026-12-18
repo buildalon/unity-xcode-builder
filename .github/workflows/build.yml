@@ -68,11 +68,11 @@ jobs:
           fi
           echo "VERSION=${version}" >> "${GITHUB_ENV}"
 
-          # Only set export option to app-store-connect if unity-version is 6000.2.x AND xcode-version is 16.2
-          if [[ "${MATRIX_UNITY_VERSION}" == "6000.2.x" && "${MATRIX_XCODE_VERSION}" == "16.2" ]]; then
+          # Only set export option to app-store-connect if unity-version is 6000.2 AND xcode-version is 16.2
+          if [[ "${MATRIX_UNITY_VERSION}" == "6000.2" && "${MATRIX_XCODE_VERSION}" == "16.2" ]]; then
             echo "EXPORT_OPTION=app-store-connect" >> "${GITHUB_ENV}"
           elif [[ "${MATRIX_BUILD_TARGET}" == "StandaloneOSX" ]]; then
-            # the stream matrix lists 2022.3, the legacy run 2022.x
+            # both matrices list 2022 as a plain stream
             if [[ "${MATRIX_UNITY_VERSION}" == 2022* ]]; then
               echo "EXPORT_OPTION=steam" >> "${GITHUB_ENV}"
             else
