@@ -31,10 +31,6 @@
     {
       "unity-version": "2021",
       "build-target": "VisionOS"
-    },
-    {
-      "unity-version": "2022",
-      "build-target": "VisionOS"
     }
   ]
 }
