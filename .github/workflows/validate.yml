@@ -154,7 +154,7 @@ jobs:
             count=$((count + 1))
           done
           echo "Deleted ${count} license artifacts"
-  # the one required check: passes when every job passed, or was skipped for a draft or a docs-only change
+  # the one required check: passes when every job passed, or was skipped for a docs-only change; drafts with code changes fail it
   validate-result:
     # the license job only saves sign-ins: the rows activate with the account when it fails
     needs: [changes, setup, validate]
@@ -166,12 +166,14 @@ jobs:
       - name: Check results
         shell: bash
         env:
+          CODE: ${{ needs.changes.outputs.code }}
           RESULTS: ${{ join(needs.*.result, ' ') }}
         run: |
-          echo "results: ${RESULTS}"
+          echo "code: ${CODE} results: ${RESULTS}"
           for result in ${RESULTS}; do
             case "${result}" in
-              success|skipped) ;;
+              success) ;;
+              skipped) [ "${CODE}" = false ] || exit 1 ;;
               *) exit 1 ;;
             esac
           done
